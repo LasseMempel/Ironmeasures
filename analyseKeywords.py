@@ -1,4 +1,5 @@
 import pandas as pd
+import numpy as np
 import re
 import matplotlib
 matplotlib.use('Agg')
@@ -45,14 +46,39 @@ def extract_year(date_string):
         if match:
             return int(match.group(1))
     except:
+        raise ValueError(f"Invalid date format: {date_string}")
         return None
     return None
 
 def get_text_snippet(text, match_start, match_end, words_around=3):
-    """Extract a snippet of text with specified words before and after the match."""
-    # Get the full text around the match
-    before_text = text[:match_start]
-    after_text = text[match_end:]
+    """Extract a snippet of text with specified words before and after the match.
+    
+    Uses Markdown bold highlighting for the matched term: **term**
+    Preserves word boundaries to avoid splitting words awkwardly.
+    """
+    # Get the matched term
+    matched_term = text[match_start:match_end]
+    
+    # Find word boundaries for better context extraction
+    # Look for the start of the word containing the match
+    word_start = match_start
+    while word_start > 0 and text[word_start - 1] not in ' \n\t.,;:!?':
+        word_start -= 1
+    
+    # Look for the end of the word containing the match
+    word_end = match_end
+    while word_end < len(text) and text[word_end] not in ' \n\t.,;:!?':
+        word_end += 1
+    
+    # Build the highlighted word with prefix and suffix preserved
+    # e.g., "geschliffen" with match "schliff" becomes "ge**schliff**en"
+    prefix = text[word_start:match_start]
+    suffix = text[match_end:word_end]
+    highlighted_word = f"{prefix}**{matched_term}**{suffix}"
+    
+    # Now get words before and after the full word context
+    before_text = text[:word_start]
+    after_text = text[word_end:]
     
     # Tokenize by splitting on whitespace
     before_tokens = before_text.split()
@@ -62,18 +88,15 @@ def get_text_snippet(text, match_start, match_end, words_around=3):
     snippet_before = ' '.join(before_tokens[-words_around:]) if before_tokens else ''
     snippet_after = ' '.join(after_tokens[:words_around]) if after_tokens else ''
     
-    # Get the matched term
-    matched_term = text[match_start:match_end]
-    
-    # Combine into snippet
+    # Combine into snippet with Markdown bold highlighting
     if snippet_before and snippet_after:
-        snippet = f"{snippet_before} [{matched_term}] {snippet_after}"
+        snippet = f"{snippet_before} {highlighted_word} {snippet_after}"
     elif snippet_before:
-        snippet = f"{snippet_before} [{matched_term}]"
+        snippet = f"{snippet_before} {highlighted_word}"
     elif snippet_after:
-        snippet = f"[{matched_term}] {snippet_after}"
+        snippet = f"{highlighted_word} {snippet_after}"
     else:
-        snippet = f"[{matched_term}]"
+        snippet = highlighted_word
     
     return snippet
 
@@ -132,13 +155,32 @@ def find_keyword_matches(df, keyword_groups, words_around=3):
     
     return pd.DataFrame(hits)
 
-def aggregate_by_year_group(hits_df):
-    """Aggregate hits by year and group, counting 1 per report per group."""
+def aggregate_by_year_group(hits_df, keyword_groups=None):
+    """Aggregate hits by year and group, counting 1 per report per group.
+    
+    Ensures all year-group combinations are present, filling missing ones with 0.
+    """
     if hits_df.empty:
         return pd.DataFrame(columns=['year', 'group', 'count'])
     
     # Group by year and group, count unique reports
     aggregated = hits_df.groupby(['year', 'group']).size().reset_index(name='count')
+    
+    # Create complete grid of all year × group combinations
+    if keyword_groups:
+        all_years = sorted(hits_df['year'].unique())
+        all_groups = list(keyword_groups.keys())
+        
+        # Create cartesian product of all years and all groups
+        full_grid = pd.MultiIndex.from_product(
+            [all_years, all_groups],
+            names=['year', 'group']
+        ).to_frame(index=False)
+        
+        # Merge with actual counts, filling missing with 0
+        aggregated = full_grid.merge(aggregated, on=['year', 'group'], how='left')
+        aggregated['count'] = aggregated['count'].fillna(0).astype(int)
+    
     return aggregated
 
 def create_plot(aggregated_df, output_path, min_year=1900, keyword_groups=None):
@@ -209,6 +251,156 @@ def create_plot(aggregated_df, output_path, min_year=1900, keyword_groups=None):
     plt.close()
     print(f"Plot saved to: {output_path}")
 
+def create_group_subplots(aggregated_df, output_path, min_year=1900, keyword_groups=None):
+    """Create a grid of subplots, one for each keyword group."""
+    if aggregated_df.empty:
+        print("No data to plot")
+        return
+    
+    # Filter out years before min_year
+    filtered_df = aggregated_df[aggregated_df['year'] >= min_year].copy()
+    if filtered_df.empty:
+        print(f"No data to plot after filtering years before {min_year}")
+        return
+    
+    # Get unique groups
+    groups = filtered_df['group'].unique()
+    n_groups = len(groups)
+    
+    if n_groups == 0:
+        return
+    
+    # Calculate symmetrical grid dimensions
+    n_cols = int(np.ceil(np.sqrt(n_groups)))
+    n_rows = int(np.ceil(n_groups / n_cols))
+    
+    # Create figure with subplots
+    fig, axes = plt.subplots(n_rows, n_cols, figsize=(5 * n_cols, 4 * n_rows))
+    
+    # Handle case of single subplot
+    if n_groups == 1:
+        axes = np.array([[axes]])
+    elif n_rows == 1:
+        axes = axes.reshape(1, -1)
+    elif n_cols == 1:
+        axes = axes.reshape(-1, 1)
+    
+    # Flatten axes for easier iteration
+    axes_flat = axes.flatten()
+    
+    # Create label mapping if keyword_groups provided
+    if keyword_groups:
+        label_map = {
+            group: format_group_label(group, terms)
+            for group, terms in keyword_groups.items()
+        }
+    else:
+        label_map = {group: group for group in groups}
+    
+    # Create a line plot for each group
+    for idx, group in enumerate(groups):
+        ax = axes_flat[idx]
+        group_data = filtered_df[filtered_df['group'] == group]
+        
+        # Get formatted label
+        group_label = label_map.get(group, group)
+        
+        # Plot the line
+        sns.lineplot(
+            data=group_data,
+            x='year',
+            y='count',
+            ax=ax,
+            marker='o',
+            linewidth=2
+        )
+        
+        # Customize subplot
+        ax.set_xlabel('Year', fontsize=10)
+        ax.set_ylabel('Number of Reports', fontsize=10)
+        ax.set_title(group_label, fontsize=11, fontweight='bold')
+        ax.grid(True, alpha=0.3)
+    
+    # Hide any unused subplots
+    for idx in range(n_groups, len(axes_flat)):
+        axes_flat[idx].set_visible(False)
+    
+    # Adjust layout
+    plt.tight_layout()
+    
+    # Save plot
+    plt.savefig(output_path, dpi=150, bbox_inches='tight')
+    plt.close()
+    print(f"Group subplots saved to: {output_path}")
+
+def create_stacked_area_plot(aggregated_df, output_path, min_year=1900, keyword_groups=None):
+    """Create a stacked area plot showing all groups over time."""
+    if aggregated_df.empty:
+        print("No data to plot")
+        return
+    
+    # Filter out years before min_year
+    filtered_df = aggregated_df[aggregated_df['year'] >= min_year].copy()
+    if filtered_df.empty:
+        print(f"No data to plot after filtering years before {min_year}")
+        return
+    
+    # Pivot data: years as index, groups as columns, counts as values
+    pivot_df = filtered_df.pivot(index='year', columns='group', values='count')
+    pivot_df = pivot_df.sort_index()
+    
+    # Get group order and labels
+    groups = pivot_df.columns.tolist()
+    
+    # Create label mapping if keyword_groups provided
+    if keyword_groups:
+        label_map = {
+            group: format_group_label(group, terms)
+            for group, terms in keyword_groups.items()
+        }
+        labels = [label_map.get(group, group) for group in groups]
+    else:
+        labels = groups
+    
+    # Create figure
+    fig, ax = plt.subplots(figsize=(14, 7))
+    
+    # Create stacked area plot
+    colors = plt.cm.Set3(np.linspace(0, 1, len(groups)))
+    ax.stackplot(
+        pivot_df.index,
+        pivot_df.values.T,
+        labels=labels,
+        colors=colors,
+        alpha=0.8
+    )
+    
+    # Customize plot
+    ax.set_xlabel('Year', fontsize=12)
+    ax.set_ylabel('Number of Reports', fontsize=12)
+    ax.set_title('Keyword Group Occurrences Over Time (Stacked)', fontsize=14)
+    
+    # Add legend
+    ax.legend(
+        title='Keyword Groups',
+        loc='upper left',
+        fontsize=8,
+        title_fontsize=10,
+        frameon=True,
+        fancybox=True
+    )
+    
+    # Add grid
+    ax.grid(True, alpha=0.3, axis='y')
+    
+    # Adjust layout
+    plt.tight_layout()
+    
+    # Save plot
+    plt.savefig(output_path, dpi=150, bbox_inches='tight')
+    plt.close()
+    print(f"Stacked area plot saved to: {output_path}")
+
 def main():
     print("="*60)
     print("KEYWORD ANALYSIS SCRIPT")
@@ -246,7 +438,7 @@ def main():
     
     # Step 5: Aggregate by year and group
     print("\n[5] Aggregating counts by year and group...")
-    aggregated_df = aggregate_by_year_group(hits_df)
+    aggregated_df = aggregate_by_year_group(hits_df, keyword_groups)
     
     aggregated_output_path = f"{output_dir}/keyword_counts_by_year.csv"
     aggregated_df.to_csv(aggregated_output_path, index=False)
@@ -256,6 +448,16 @@ def main():
     print("\n[6] Creating visualization...")
     plot_output_path = f"{output_dir}/keyword_timeline.png"
     create_plot(aggregated_df, plot_output_path, keyword_groups=keyword_groups)
+    
+    # Step 7: Create group subplots
+    print("\n[7] Creating group subplots...")
+    subplots_output_path = f"{output_dir}/keyword_timeline_by_group.png"
+    create_group_subplots(aggregated_df, subplots_output_path, keyword_groups=keyword_groups)
+    
+    # Step 8: Create stacked area plot
+    print("\n[8] Creating stacked area plot...")
+    stacked_output_path = f"{output_dir}/keyword_timeline_stacked.png"
+    create_stacked_area_plot(aggregated_df, stacked_output_path, keyword_groups=keyword_groups)
     
     # Summary
     print("\n" + "="*60)
@@ -273,6 +475,8 @@ def main():
     print(f"  - {hits_output_path}")
     print(f"  - {aggregated_output_path}")
     print(f"  - {plot_output_path}")
+    print(f"  - {subplots_output_path}")
+    print(f"  - {stacked_output_path}")
     print("\n" + "="*60)
     print("DONE!")
     print("="*60)
