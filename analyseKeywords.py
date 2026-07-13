@@ -1,0 +1,281 @@
+import pandas as pd
+import re
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+# File paths
+csv_path = "/home/mempellaenger/repos/Ironmeasures/Metallwerkstatt.csv"
+keywords_path = "/home/mempellaenger/repos/Ironmeasures/Key Words.csv"
+output_dir = "/home/mempellaenger/repos/Ironmeasures"
+
+# Configuration
+words_around_match = 3  # Number of words to show before and after match
+eisen_filter_column = "Gegenstand"
+search_column = "Freitext"
+date_column = "Beginn"
+id_column = "WerkblattID"
+
+def load_keywords(keywords_path):
+    """Load keywords from CSV and parse into groups with their terms."""
+    df = pd.read_csv(keywords_path)
+    keyword_groups = {}
+    
+    for _, row in df.iterrows():
+        group = row['Group']
+        # Split by semicolon, strip whitespace, convert to lowercase
+        terms = [term.strip().lower() for term in str(row['Search Term']).split(';')]
+        terms = [term for term in terms if term]  # Remove empty strings
+        keyword_groups[group] = terms
+    
+    return keyword_groups
+
+def format_group_label(group, terms):
+    """Format group label with keywords for legend."""
+    return f"{group} ({', '.join(terms)})"
+
+def extract_year(date_string):
+    """Extract year from ISO format date string like '1993-08-27T00:00:00Z'."""
+    if pd.isna(date_string) or not date_string:
+        return None
+    try:
+        # Extract year from ISO format
+        match = re.match(r'(\d{4})-', str(date_string))
+        if match:
+            return int(match.group(1))
+    except:
+        return None
+    return None
+
+def get_text_snippet(text, match_start, match_end, words_around=3):
+    """Extract a snippet of text with specified words before and after the match."""
+    # Get the full text around the match
+    before_text = text[:match_start]
+    after_text = text[match_end:]
+    
+    # Tokenize by splitting on whitespace
+    before_tokens = before_text.split()
+    after_tokens = after_text.split()
+    
+    # Get the specified number of words around
+    snippet_before = ' '.join(before_tokens[-words_around:]) if before_tokens else ''
+    snippet_after = ' '.join(after_tokens[:words_around]) if after_tokens else ''
+    
+    # Get the matched term
+    matched_term = text[match_start:match_end]
+    
+    # Combine into snippet
+    if snippet_before and snippet_after:
+        snippet = f"{snippet_before} [{matched_term}] {snippet_after}"
+    elif snippet_before:
+        snippet = f"{snippet_before} [{matched_term}]"
+    elif snippet_after:
+        snippet = f"[{matched_term}] {snippet_after}"
+    else:
+        snippet = f"[{matched_term}]"
+    
+    return snippet
+
+def find_keyword_matches(df, keyword_groups, words_around=3):
+    """Find all keyword matches in the dataframe and return detailed hits."""
+    hits = []
+    
+    for _, row in df.iterrows():
+        freitext = str(row[search_column]).lower() if pd.notna(row[search_column]) else ''
+        year = extract_year(row[date_column])
+        werkblattid = row[id_column]
+        
+        if not freitext or year is None:
+            continue
+        
+        # Track which groups have matches for this report
+        group_matches = {}  # group -> list of matched terms
+        
+        for group, terms in keyword_groups.items():
+            for term in terms:
+                # Find all occurrences of this term in the text
+                start = 0
+                while True:
+                    pos = freitext.find(term, start)
+                    if pos == -1:
+                        break
+                    
+                    # Found a match
+                    matched_term = term
+                    snippet = get_text_snippet(freitext, pos, pos + len(term), words_around)
+                    
+                    if group not in group_matches:
+                        group_matches[group] = []
+                    group_matches[group].append({
+                        'term': matched_term,
+                        'snippet': snippet
+                    })
+                    
+                    start = pos + 1  # Move past this match to find overlapping matches
+        
+        # Add a hit record for each group that had at least one match
+        for group, matches in group_matches.items():
+            # Combine all matched terms for this group
+            matched_terms = list(set([m['term'] for m in matches]))
+            # Combine snippets (show first few matches)
+            snippets = [m['snippet'] for m in matches[:3]]  # Show up to 3 snippets
+            combined_snippet = ' | '.join(snippets)
+            
+            hits.append({
+                'WerkblattID': werkblattid,
+                'year': year,
+                'group': group,
+                'matched_terms': '; '.join(sorted(matched_terms)),
+                'snippet': combined_snippet
+            })
+    
+    return pd.DataFrame(hits)
+
+def aggregate_by_year_group(hits_df):
+    """Aggregate hits by year and group, counting 1 per report per group."""
+    if hits_df.empty:
+        return pd.DataFrame(columns=['year', 'group', 'count'])
+    
+    # Group by year and group, count unique reports
+    aggregated = hits_df.groupby(['year', 'group']).size().reset_index(name='count')
+    return aggregated
+
+def create_plot(aggregated_df, output_path, min_year=1900, keyword_groups=None):
+    """Create a seaborn line plot of keyword occurrences over time."""
+    if aggregated_df.empty:
+        print("No data to plot")
+        return
+    
+    # Filter out years before min_year for better visualization
+    filtered_df = aggregated_df[aggregated_df['year'] >= min_year].copy()
+    if filtered_df.empty:
+        print(f"No data to plot after filtering years before {min_year}")
+        return
+    
+    # Create mapping of group to formatted label with keywords
+    if keyword_groups:
+        label_map = {
+            group: format_group_label(group, terms)
+            for group, terms in keyword_groups.items()
+        }
+        filtered_df = filtered_df.copy()
+        filtered_df['group_label'] = filtered_df['group'].map(label_map)
+    else:
+        filtered_df['group_label'] = filtered_df['group']
+    
+    # Set seaborn style
+    sns.set_style("whitegrid")
+    
+    # Create figure with wider size for better readability
+    plt.figure(figsize=(18, 7))
+    
+    # Create line plot with hue for groups (using filtered data)
+    sns.lineplot(
+        data=filtered_df,
+        x='year',
+        y='count',
+        hue='group_label',
+        marker='o',
+        linewidth=2,
+        markers=True
+    )
+    
+    # Customize plot
+    plt.xlabel('Year', fontsize=12)
+    plt.ylabel('Number of Reports', fontsize=12)
+    plt.title('Keyword Group Occurrences Over Time', fontsize=14)
+    
+    # Rotate x-axis labels for better readability
+    plt.xticks(rotation=45)
+    
+    # Place legend inside the plot area in the upper right (where there's less data)
+    plt.legend(
+        title='Keyword Groups',
+        bbox_to_anchor=(0.98, 0.98),
+        loc='upper right',
+        fontsize=6,
+        title_fontsize=9,
+        frameon=True,
+        fancybox=True,
+        shadow=False
+    )
+    
+    # Adjust layout to make room for legend
+    plt.tight_layout()
+    
+    # Save plot
+    plt.savefig(output_path, dpi=150, bbox_inches='tight')
+    plt.close()
+    print(f"Plot saved to: {output_path}")
+
+def main():
+    print("="*60)
+    print("KEYWORD ANALYSIS SCRIPT")
+    print("="*60)
+    
+    # Step 1: Load data
+    print("\n[1] Loading data...")
+    df = pd.read_csv(csv_path, on_bad_lines='skip', sep=',')
+    df = df.fillna('')
+    print(f"    Loaded {len(df)} reports from Metallwerkstatt.csv")
+    
+    keyword_groups = load_keywords(keywords_path)
+    print(f"    Loaded {len(keyword_groups)} keyword groups:")
+    for group, terms in keyword_groups.items():
+        print(f"      - {group}: {', '.join(terms)}")
+    
+    # Step 2: Filter for iron-containing reports
+    print("\n[2] Filtering reports containing 'eisen'...")
+    eisen_mask = (
+        df[eisen_filter_column].str.lower().str.contains('eisen', na=False) |
+        df[search_column].str.lower().str.contains('eisen', na=False)
+    )
+    df_filtered = df[eisen_mask]
+    print(f"    Found {len(df_filtered)} reports containing 'eisen'")
+    
+    # Step 3: Find keyword matches
+    print(f"\n[3] Searching for keywords in '{search_column}'...")
+    hits_df = find_keyword_matches(df_filtered, keyword_groups, words_around=words_around_match)
+    print(f"    Found {len(hits_df)} keyword matches across {hits_df['WerkblattID'].nunique() if not hits_df.empty else 0} reports")
+    
+    # Step 4: Save detailed hits
+    hits_output_path = f"{output_dir}/keyword_hits.csv"
+    hits_df.to_csv(hits_output_path, index=False)
+    print(f"\n[4] Saved detailed hits to: {hits_output_path}")
+    
+    # Step 5: Aggregate by year and group
+    print("\n[5] Aggregating counts by year and group...")
+    aggregated_df = aggregate_by_year_group(hits_df)
+    
+    aggregated_output_path = f"{output_dir}/keyword_counts_by_year.csv"
+    aggregated_df.to_csv(aggregated_output_path, index=False)
+    print(f"    Saved aggregated counts to: {aggregated_output_path}")
+    
+    # Step 6: Create plot
+    print("\n[6] Creating visualization...")
+    plot_output_path = f"{output_dir}/keyword_timeline.png"
+    create_plot(aggregated_df, plot_output_path, keyword_groups=keyword_groups)
+    
+    # Summary
+    print("\n" + "="*60)
+    print("SUMMARY")
+    print("="*60)
+    if not aggregated_df.empty:
+        print(f"Year range: {aggregated_df['year'].min()} - {aggregated_df['year'].max()}")
+        print(f"Total unique years: {aggregated_df['year'].nunique()}")
+        print(f"Keyword groups analyzed: {aggregated_df['group'].nunique()}")
+        print(f"Total report-year-group combinations: {len(aggregated_df)}")
+    else:
+        print("No keyword matches found.")
+    
+    print("\nOutput files:")
+    print(f"  - {hits_output_path}")
+    print(f"  - {aggregated_output_path}")
+    print(f"  - {plot_output_path}")
+    print("\n" + "="*60)
+    print("DONE!")
+    print("="*60)
+
+if __name__ == "__main__":
+    main()
