@@ -195,13 +195,18 @@ def create_plot(aggregated_df, output_path, min_year=1900, keyword_groups=None):
         print(f"No data to plot after filtering years before {min_year}")
         return
     
+    # Filter to only include groups with at least one hit
+    filtered_df = filtered_df[filtered_df['count'] > 0].copy()
+    if filtered_df.empty:
+        print("No data to plot after filtering groups with zero hits")
+        return
+    
     # Create mapping of group to formatted label with keywords
     if keyword_groups:
         label_map = {
             group: format_group_label(group, terms)
             for group, terms in keyword_groups.items()
         }
-        filtered_df = filtered_df.copy()
         filtered_df['group_label'] = filtered_df['group'].map(label_map)
     else:
         filtered_df['group_label'] = filtered_df['group']
@@ -263,7 +268,13 @@ def create_group_subplots(aggregated_df, output_path, min_year=1900, keyword_gro
         print(f"No data to plot after filtering years before {min_year}")
         return
     
-    # Get unique groups
+    # Filter to only include groups with at least one hit
+    filtered_df = filtered_df[filtered_df['count'] > 0].copy()
+    if filtered_df.empty:
+        print("No data to plot after filtering groups with zero hits")
+        return
+    
+    # Get unique groups (only groups with hits)
     groups = filtered_df['group'].unique()
     n_groups = len(groups)
     
@@ -346,10 +357,22 @@ def create_stacked_area_plot(aggregated_df, output_path, min_year=1900, keyword_
         return
     
     # Pivot data: years as index, groups as columns, counts as values
-    pivot_df = filtered_df.pivot(index='year', columns='group', values='count')
+    # Use groupby + unstack to properly handle aggregation and fill NaN with 0
+    pivot_df = filtered_df.groupby(['year', 'group'])['count'].sum().unstack(fill_value=0)
     pivot_df = pivot_df.sort_index()
     
-    # Get group order and labels
+    # Ensure year index is integer (not float)
+    pivot_df.index = pivot_df.index.astype(int)
+    
+    # Filter out groups that have all zeros (no hits at all)
+    groups_with_hits = pivot_df.columns[(pivot_df > 0).any()]
+    pivot_df = pivot_df[groups_with_hits]
+    
+    if pivot_df.empty or pivot_df.shape[1] == 0:
+        print("No data to plot after filtering groups with zero hits")
+        return
+    
+    # Get group order and labels (only groups with hits)
     groups = pivot_df.columns.tolist()
     
     # Create label mapping if keyword_groups provided
