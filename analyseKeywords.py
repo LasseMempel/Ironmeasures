@@ -195,11 +195,13 @@ def create_plot(aggregated_df, output_path, min_year=1900, keyword_groups=None):
         print(f"No data to plot after filtering years before {min_year}")
         return
     
-    # Filter to only include groups with at least one hit
-    filtered_df = filtered_df[filtered_df['count'] > 0].copy()
-    if filtered_df.empty:
+    # Filter to only include groups that have at least one non-zero count
+    # (but keep all rows including zeros for those groups)
+    groups_with_hits = filtered_df[filtered_df['count'] > 0]['group'].unique()
+    if len(groups_with_hits) == 0:
         print("No data to plot after filtering groups with zero hits")
         return
+    filtered_df = filtered_df[filtered_df['group'].isin(groups_with_hits)].copy()
     
     # Create mapping of group to formatted label with keywords
     if keyword_groups:
@@ -268,11 +270,13 @@ def create_group_subplots(aggregated_df, output_path, min_year=1900, keyword_gro
         print(f"No data to plot after filtering years before {min_year}")
         return
     
-    # Filter to only include groups with at least one hit
-    filtered_df = filtered_df[filtered_df['count'] > 0].copy()
-    if filtered_df.empty:
+    # Filter to only include groups that have at least one non-zero count
+    # (but keep all rows including zeros for those groups)
+    groups_with_hits = filtered_df[filtered_df['count'] > 0]['group'].unique()
+    if len(groups_with_hits) == 0:
         print("No data to plot after filtering groups with zero hits")
         return
+    filtered_df = filtered_df[filtered_df['group'].isin(groups_with_hits)].copy()
     
     # Get unique groups (only groups with hits)
     groups = filtered_df['group'].unique()
