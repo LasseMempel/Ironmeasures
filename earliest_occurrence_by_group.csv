@@ -1,0 +1,14 @@
+WerkblattID,year,Gegenstand,group,matched_term,freitext_snippet,iron
+435768,1964,Münze.Unicum Victorinus .Trier Prägung.Elmer-Cöhen BMC,Material filter,eisen,zitronensäure gereinigt. aufgelagerte **eisen**reste mit oxalsäure beseitigt.,true
+435922,1964,Holsteinische Bronzenadel,Consolidants / coatings,mowilith,die nadel mit **mowilith** getränkt.,false
+4458189,1964,"1 quadratische und 1 rechteckige Riemenplatte, Eisen, mit Silbertauschierung",Metallography,schliff,"rost abge**schliff**en , lacküberzug.",true
+435658,1964,Tüllenbeil,Waxes / paraffin,paraffin,ölfilm überzogen und **paraffin**iert .,false
+433325,1969,"3 Fibeln in Fragmenten, Eisen",Salts / stabilisation,entsalz,"in dest. wasser **entsalz**t , gesandstrahlt, mit",true
+425052,1980,"Beilchen, Eisen",Sulphite treatment,sulfit,"gesandstrahlt, mech. geglättet..alkalische **sulfit**reduktion von juli 1981",true
+421415,1984,Silberlöffel in Fragmenten,Alkaline treatment,natronlauge,"reduktion in 3%iger **natronlauge** (spannung 0,3-0,5v) in",false
+435309,1966,Dolch,X-radiography,röntgen,nach vorbild des **röntgen**bildes mit plastogen ergänzt.,false
+430729,1972,Häuereisen (von Mittermayer),Salts / corrosion,chlorid,"dest. gewässert, entsalzt, **chlorid**nachweis negativ. holz freipräpariert,",true
+435671,1964,Zangenfragment,Commercial chemical treatments,deoxidine,"elektrolytisch entrostet, mit **deoxidine** s nachbehandelt, im",false
+435646,1964,Ringgriffmesser,Controlled drying,trockenschrank,"deoxidine nachbehandelt, im **trockenschrank** getrocknet, mit öl",related
+435653,1964,Eisenbarren (Pfannenmesser),Electrochemical treatment,elektrolyt,"**elektrolyt**isch entrostet, mit chemapix",true
+435421,1963,Kerbschnittschnalle,Vacuum impregnation,vakuum,"reinigung, tränkung im **vakuum** mit äthergelöstem dammarharz.",related

@@ -18,6 +18,12 @@ search_column = "Freitext"
 date_column = "Beginn"
 id_column = "WerkblattID"
 
+# Related keywords that indicate iron-related items (but not containing "eisen")
+RELATED_KEYWORDS = [
+    'schwert', 'messer', 'lanzenspitze', 'schnalle', 'sporn',
+    'feuerstahl', 'helm', 'schildbuckel', 'sax', 'scramasax', 'beschlag'
+]
+
 def load_keywords(keywords_path):
     """Load keywords from CSV and parse into groups with their terms."""
     df = pd.read_csv(keywords_path)
@@ -49,6 +55,30 @@ def extract_year(date_string):
         raise ValueError(f"Invalid date format: {date_string}")
         return None
     return None
+
+def determine_iron_status(row):
+    """Determine if a row is iron-related.
+    
+    Returns:
+        "true" - if "eisen" appears in Gegenstand or Freitext
+        "related" - if any related keyword appears (but not "eisen")
+        "false" - if neither condition applies
+    """
+    gegenstand = str(row.get(eisen_filter_column, '')).lower() if pd.notna(row.get(eisen_filter_column)) else ''
+    freitext = str(row.get(search_column, '')).lower() if pd.notna(row.get(search_column)) else ''
+    
+    combined_text = gegenstand + ' ' + freitext
+    
+    # Check for "eisen" first (takes priority)
+    if 'eisen' in combined_text:
+        return "true"
+    
+    # Check for related keywords
+    for keyword in RELATED_KEYWORDS:
+        if keyword in combined_text:
+            return "related"
+    
+    return "false"
 
 def get_text_snippet(text, match_start, match_end, words_around=3):
     """Extract a snippet of text with specified words before and after the match.
@@ -108,6 +138,7 @@ def find_keyword_matches(df, keyword_groups, words_around=3):
         freitext = str(row[search_column]).lower() if pd.notna(row[search_column]) else ''
         year = extract_year(row[date_column])
         werkblattid = row[id_column]
+        iron_status = determine_iron_status(row)
         
         if not freitext or year is None:
             continue
@@ -150,7 +181,8 @@ def find_keyword_matches(df, keyword_groups, words_around=3):
                 'year': year,
                 'group': group,
                 'matched_terms': '; '.join(sorted(matched_terms)),
-                'snippet': combined_snippet
+                'snippet': combined_snippet,
+                'iron': iron_status
             })
     
     return pd.DataFrame(hits)
@@ -182,6 +214,88 @@ def aggregate_by_year_group(hits_df, keyword_groups=None):
         aggregated['count'] = aggregated['count'].fillna(0).astype(int)
     
     return aggregated
+
+def create_earliest_occurrence_csv(hits_df, df, output_path, min_year=1900):
+    """Create CSV with earliest occurrence for each keyword group.
+    
+    Columns:
+    - Werkblatt ID
+    - year/date
+    - Gegenstand
+    - group
+    - matched term
+    - relevant Freitext snippet
+    - iron true/false/related
+    
+    Args:
+        hits_df: DataFrame with keyword hits
+        df: Original dataframe for Gegenstand lookup
+        output_path: Path to save the CSV
+        min_year: Minimum year to include (filters out misdated entries)
+    """
+    if hits_df.empty:
+        # Create empty file with correct columns
+        earliest_df = pd.DataFrame(columns=[
+            'WerkblattID', 'year', 'Gegenstand', 'group', 
+            'matched_term', 'freitext_snippet', 'iron'
+        ])
+        earliest_df.to_csv(output_path, index=False)
+        print(f"    Created empty earliest occurrence file: {output_path}")
+        return
+    
+    # Filter out years before min_year
+    hits_df_filtered = hits_df[hits_df['year'] >= min_year].copy()
+    if hits_df_filtered.empty:
+        earliest_df = pd.DataFrame(columns=[
+            'WerkblattID', 'year', 'Gegenstand', 'group', 
+            'matched_term', 'freitext_snippet', 'iron'
+        ])
+        earliest_df.to_csv(output_path, index=False)
+        print(f"    Created empty earliest occurrence file (no data after year filter): {output_path}")
+        return
+    
+    # Get the original dataframe for Gegenstand lookup
+    df_lookup = df.set_index(id_column)
+    
+    earliest_records = []
+    
+    # For each group, find the earliest occurrence
+    for group in hits_df_filtered['group'].unique():
+        group_hits = hits_df_filtered[hits_df_filtered['group'] == group].copy()
+        
+        # Sort by year to get earliest first
+        group_hits = group_hits.sort_values('year')
+        
+        # Get the earliest record
+        earliest = group_hits.iloc[0]
+        
+        # Get Gegenstand from original dataframe
+        gegenstand = ''
+        werkblatt_id = earliest['WerkblattID']
+        if pd.notna(werkblatt_id) and werkblatt_id in df_lookup.index:
+            gegenstand_value = df_lookup.loc[werkblatt_id, 'Gegenstand']
+            # Ensure we get a scalar value, not a Series
+            if isinstance(gegenstand_value, pd.Series):
+                gegenstand = gegenstand_value.iloc[0] if len(gegenstand_value) > 0 else ''
+            else:
+                gegenstand = str(gegenstand_value) if pd.notna(gegenstand_value) else ''
+        
+        # Get the first matched term from the matched_terms string
+        matched_term = earliest['matched_terms'].split(';')[0].strip() if earliest['matched_terms'] else ''
+        
+        earliest_records.append({
+            'WerkblattID': werkblatt_id,
+            'year': earliest['year'],
+            'Gegenstand': gegenstand,
+            'group': group,
+            'matched_term': matched_term,
+            'freitext_snippet': earliest['snippet'],
+            'iron': earliest['iron']
+        })
+    
+    earliest_df = pd.DataFrame(earliest_records)
+    earliest_df.to_csv(output_path, index=False)
+    print(f"    Created earliest occurrence file: {output_path}")
 
 def create_plot(aggregated_df, output_path, min_year=1900, keyword_groups=None):
     """Create a seaborn line plot of keyword occurrences over time."""
@@ -444,45 +558,50 @@ def main():
     for group, terms in keyword_groups.items():
         print(f"      - {group}: {', '.join(terms)}")
     
-    # Step 2: Filter for iron-containing reports
-    print("\n[2] Filtering reports containing 'eisen'...")
-    eisen_mask = (
-        df[eisen_filter_column].str.lower().str.contains('eisen', na=False) |
-        df[search_column].str.lower().str.contains('eisen', na=False)
-    )
-    df_filtered = df[eisen_mask]
-    print(f"    Found {len(df_filtered)} reports containing 'eisen'")
-    
-    # Step 3: Find keyword matches
-    print(f"\n[3] Searching for keywords in '{search_column}'...")
-    hits_df = find_keyword_matches(df_filtered, keyword_groups, words_around=words_around_match)
+    # Step 2: Find keyword matches on FULL dataframe (not filtered)
+    print(f"\n[2] Searching for keywords in '{search_column}'...")
+    hits_df = find_keyword_matches(df, keyword_groups, words_around=words_around_match)
     print(f"    Found {len(hits_df)} keyword matches across {hits_df['WerkblattID'].nunique() if not hits_df.empty else 0} reports")
     
-    # Step 4: Save detailed hits
+    # Step 3: Save detailed hits (with iron column)
     hits_output_path = f"{output_dir}/keyword_hits.csv"
     hits_df.to_csv(hits_output_path, index=False)
-    print(f"\n[4] Saved detailed hits to: {hits_output_path}")
+    print(f"\n[3] Saved detailed hits to: {hits_output_path}")
     
-    # Step 5: Aggregate by year and group
-    print("\n[5] Aggregating counts by year and group...")
-    aggregated_df = aggregate_by_year_group(hits_df, keyword_groups)
+    # Step 4: Create earliest occurrence CSV
+    print("\n[4] Creating earliest occurrence CSV...")
+    earliest_output_path = f"{output_dir}/earliest_occurrence_by_group.csv"
+    create_earliest_occurrence_csv(hits_df, df, earliest_output_path)
+    
+    # Step 5: Filter for iron-related rows (true or related) before aggregation
+    print("\n[5] Filtering for iron-related rows (true/related)...")
+    if not hits_df.empty:
+        iron_mask = hits_df['iron'].isin(['true', 'related'])
+        hits_df_iron = hits_df[iron_mask].copy()
+        print(f"    Found {len(hits_df_iron)} matches in iron-related rows ({hits_df_iron['WerkblattID'].nunique()} reports)")
+    else:
+        hits_df_iron = hits_df.copy()
+    
+    # Step 6: Aggregate by year and group (on filtered data)
+    print("\n[6] Aggregating counts by year and group...")
+    aggregated_df = aggregate_by_year_group(hits_df_iron, keyword_groups)
     
     aggregated_output_path = f"{output_dir}/keyword_counts_by_year.csv"
     aggregated_df.to_csv(aggregated_output_path, index=False)
     print(f"    Saved aggregated counts to: {aggregated_output_path}")
     
-    # Step 6: Create plot
-    print("\n[6] Creating visualization...")
+    # Step 7: Create plot
+    print("\n[7] Creating visualization...")
     plot_output_path = f"{output_dir}/keyword_timeline.png"
     create_plot(aggregated_df, plot_output_path, keyword_groups=keyword_groups)
     
-    # Step 7: Create group subplots
-    print("\n[7] Creating group subplots...")
+    # Step 8: Create group subplots
+    print("\n[8] Creating group subplots...")
     subplots_output_path = f"{output_dir}/keyword_timeline_by_group.png"
     create_group_subplots(aggregated_df, subplots_output_path, keyword_groups=keyword_groups)
     
-    # Step 8: Create stacked area plot
-    print("\n[8] Creating stacked area plot...")
+    # Step 9: Create stacked area plot
+    print("\n[9] Creating stacked area plot...")
     stacked_output_path = f"{output_dir}/keyword_timeline_stacked.png"
     create_stacked_area_plot(aggregated_df, stacked_output_path, keyword_groups=keyword_groups)
     
@@ -500,10 +619,12 @@ def main():
     
     print("\nOutput files:")
     print(f"  - {hits_output_path}")
+    print(f"  - {earliest_output_path}")
     print(f"  - {aggregated_output_path}")
     print(f"  - {plot_output_path}")
     print(f"  - {subplots_output_path}")
     print(f"  - {stacked_output_path}")
+    
     print("\n" + "="*60)
     print("DONE!")
     print("="*60)
